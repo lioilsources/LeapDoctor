@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+// maxDenialLines caps the number of AVC denial lines SelinuxStatus will show.
+const maxDenialLines = 1000
+
 const (
 	stateFile   = "/var/lib/suse-agent-guard/last-snapshot"
 	stateDir    = "/var/lib/suse-agent-guard"
@@ -479,6 +482,21 @@ func (g *SnapperGuard) FlatpakInstall(appID, remote string, dryRun bool) ToolRes
 	return toolOK(fmt.Sprintf("✅ %s nainstalován z %s\n%s", appID, remote, out))
 }
 
+// clampLines parses a caller-supplied line count into a safe, bounded integer.
+// A non-numeric or non-positive value falls back to the default of 20; the
+// result is capped at maxDenialLines. This guarantees the value is a plain
+// integer before it is formatted into a shell command.
+func clampLines(lines string) int {
+	n := 20
+	if v, err := strconv.Atoi(strings.TrimSpace(lines)); err == nil && v > 0 {
+		n = v
+	}
+	if n > maxDenialLines {
+		n = maxDenialLines
+	}
+	return n
+}
+
 func (g *SnapperGuard) SelinuxStatus(showDenials bool, lines string) ToolResult {
 	var sb strings.Builder
 	sb.WriteString("# 🔒 SELinux status\n\n")
@@ -492,16 +510,16 @@ func (g *SnapperGuard) SelinuxStatus(showDenials bool, lines string) ToolResult 
 	sb.WriteString("```\n" + out + "\n```\n\n")
 
 	if showDenials {
-		n := "20"
-		if lines != "" {
-			n = lines
-		}
+		// clampLines turns the caller-supplied `lines` into a bounded integer, so
+		// no shell metacharacters can reach the command below. Previously `lines`
+		// was interpolated raw into `bash -c`, allowing command injection as root.
+		n := clampLines(lines)
 		out, err := runCmd("bash", "-c",
-			fmt.Sprintf("ausearch -m avc -ts today 2>/dev/null | head -%s", n))
+			fmt.Sprintf("ausearch -m avc -ts today 2>/dev/null | head -%d", n))
 		if err != nil || strings.Contains(out, "no matches") {
 			sb.WriteString("## AVC Denials\n✅ Žádné denial záznamy dnes\n")
 		} else {
-			sb.WriteString(fmt.Sprintf("## AVC Denials (posledních %s)\n```\n%s\n```\n\n", n, out))
+			sb.WriteString(fmt.Sprintf("## AVC Denials (posledních %d)\n```\n%s\n```\n\n", n, out))
 			sb.WriteString("💡 Pro povolení pravidla: `audit2allow -a | audit2why`\n")
 		}
 	}
